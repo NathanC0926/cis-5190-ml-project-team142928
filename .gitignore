@@ -17,3 +17,6 @@ data/reports/
 *.pt
 *.pth
 
+data/interim/
+data/hf_dataset/
+runs/

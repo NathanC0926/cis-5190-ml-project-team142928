@@ -1,0 +1,29 @@
+{
+  "group_id": 142928,
+  "raw_dir": "data/raw",
+  "interim_dir": "data/interim",
+  "processed_dir": "data/processed",
+  "reports_dir": "data/reports",
+  "boundary": {
+    "_note": "Box from 41st & Spruce (SW) to 33rd & Chestnut (NE) with ~30-50 m margin for GPS noise. Corner coordinates are estimates; confirm on a map before freezing the dataset.",
+    "confirmed": false,
+    "min_lat": 39.9495,
+    "max_lat": 39.9585,
+    "min_lon": -75.2075,
+    "max_lon": -75.1880
+  },
+  "grouping": {
+    "radius_m": 5.0,
+    "time_gap_s": 120,
+    "time_link_max_m": 15.0
+  },
+  "split": {
+    "train": 0.70,
+    "validation": 0.15,
+    "test": 0.15
+  },
+  "review": {
+    "min_images": 6,
+    "max_images": 10
+  }
+}
