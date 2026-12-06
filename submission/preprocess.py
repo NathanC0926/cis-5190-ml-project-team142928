@@ -1,12 +1,4 @@
-"""Leaderboard preprocessing for Image2GPS (Project A).
-
-prepare_data(csv_path) -> (X, y)
-    X: uint8 tensor [N, 3, 224, 224] (upright RGB, resized to 224x224), one per CSV row, same order.
-    y: float64 tensor [N, 2] of raw [lat, lon] degrees (zeros on the hidden test CSV; never used).
-
-uint8 keeps memory at ~150 KB/image; model.py converts to float and normalizes.
-Depends only on numpy, pandas, torch and Pillow (all in the grading environment).
-"""
+"""Leaderboard preprocessing for Image2GPS (Project A)."""
 from __future__ import annotations
 
 import sys
@@ -41,7 +33,6 @@ def _locate_csv(path: Path) -> Path:
 
 
 def resolve_image_path(raw: str, csv_dir: Path) -> Optional[Path]:
-    """Try the path relative to the CSV's folder, then each parent folder, then as given."""
     path = Path(raw)
     if path.is_absolute():
         return path if path.exists() else None
@@ -53,11 +44,6 @@ def resolve_image_path(raw: str, csv_dir: Path) -> Optional[Path]:
 
 
 def load_image(path: Path) -> Image.Image:
-    """Open an image upright (EXIF orientation applied) in RGB.
-
-    `draft` lets the JPEG decoder downscale by 2/4/8 during decoding, which is
-    much faster for 12 MP phone photos and still leaves >= 448 px for the resize.
-    """
     with Image.open(path) as img:
         img.draft("RGB", (IMAGE_SIZE[0] * 2, IMAGE_SIZE[1] * 2))
         img = ImageOps.exif_transpose(img)
@@ -65,7 +51,6 @@ def load_image(path: Path) -> Image.Image:
 
 
 def image_to_tensor(img: Image.Image, size: Tuple[int, int] = IMAGE_SIZE) -> torch.Tensor:
-    """Resize (full frame, no crop) to `size` and return a uint8 CHW tensor."""
     img = img.resize(size, Image.Resampling.BILINEAR)
     return torch.from_numpy(np.asarray(img, dtype=np.uint8).copy()).permute(2, 0, 1).contiguous()
 
@@ -91,9 +76,9 @@ def prepare_data(path: str) -> Tuple[torch.Tensor, torch.Tensor]:
             if image_path is None:
                 raise FileNotFoundError(record[image_col])
             images[i] = image_to_tensor(load_image(image_path))
-        except Exception as exc:  # keep one input per row no matter what
+        except Exception as exc:
             failures += 1
-            images[i] = 128  # neutral gray -> model predicts near the campus mean
+            images[i] = 128
             print(f"[preprocess] WARNING: could not load {record[image_col]!r}: {exc}", file=sys.stderr)
         if lat_col and lon_col:
             targets[i, 0] = float(record[lat_col])

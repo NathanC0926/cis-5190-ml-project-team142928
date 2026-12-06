@@ -1,12 +1,4 @@
-"""Train the Image2GPS model defined in submission/model.py.
-
-Example (from the project root):
-    python -m image2gps.train --epochs 25
-    python -m image2gps.train --train-csv data/processed/train.csv starter/train/metadata.csv
-
-The best checkpoint (lowest validation mean distance) is written to submission/model.pt,
-ready for starter/eval_project_a.py and the leaderboard.
-"""
+"""Train the Image2GPS model defined in submission/model.py."""
 from __future__ import annotations
 
 import argparse
@@ -36,7 +28,6 @@ from submission import model as M  # noqa: E402
 from submission import preprocess as P  # noqa: E402
 
 
-# --------------------------------------------------------------------------- data
 def read_labeled_csv(csv_path: Path) -> Tuple[List[Path], np.ndarray]:
     df = pd.read_csv(csv_path)
     cols = df.columns.tolist()
@@ -65,8 +56,6 @@ def load_cached(path: Path, size: int) -> np.ndarray:
 
 
 class CachedImageDataset(Dataset):
-    """Decodes every training image once (upright, squashed to size x size) and keeps it in RAM."""
-
     def __init__(self, paths: List[Path], latlon: np.ndarray, transform, cache_size: int = 256) -> None:
         t0 = time.time()
         with ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 1)) as pool:
@@ -83,10 +72,6 @@ class CachedImageDataset(Dataset):
 
 
 def train_transform() -> T.Compose:
-    """Augmentations aimed at the robustness shifts the test set may contain:
-    lighting/weather (color jitter, grayscale, blur), framing (crop/scale, small tilt,
-    perspective) and occluders such as people (random erasing). No horizontal flip:
-    a mirrored scene is a view that does not exist on campus."""
     return T.Compose([
         T.RandomResizedCrop(M.IMAGE_SIZE, scale=(0.55, 1.0), ratio=(0.75, 1.33)),
         T.RandomApply([T.ColorJitter(0.4, 0.4, 0.35, 0.04)], p=0.8),
@@ -100,7 +85,6 @@ def train_transform() -> T.Compose:
     ])
 
 
-# --------------------------------------------------------------------------- metrics
 def haversine_np(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     lat1, lon1, lat2, lon2 = map(np.radians, (a[:, 0], a[:, 1], b[:, 0], b[:, 1]))
     h = np.sin((lat2 - lat1) / 2) ** 2 + np.cos(lat1) * np.cos(lat2) * np.sin((lon2 - lon1) / 2) ** 2
@@ -120,14 +104,13 @@ def evaluate(net: M.GeoNet, images_u8: torch.Tensor, latlon: np.ndarray, device,
             "p90_m": float(np.percentile(dist, 90))}
 
 
-# --------------------------------------------------------------------------- training
 def init_centers(net: M.GeoNet, latlon: np.ndarray, seed: int) -> None:
     xy = M.degrees_to_local(torch.from_numpy(latlon)).numpy()
     unique = np.unique(np.round(xy, 4), axis=0)
     k = min(net.centers.shape[0], len(unique))
     km = KMeans(n_clusters=k, n_init=10, random_state=seed).fit(unique)
     centers = km.cluster_centers_
-    if k < net.centers.shape[0]:  # too few distinct places: repeat anchors (harmless for the softmax mix)
+    if k < net.centers.shape[0]:
         centers = np.resize(centers, (net.centers.shape[0], 2))
     net.centers.copy_(torch.from_numpy(centers).float())
     print(f"[model] {k} distinct anchor locations from {len(unique)} unique GPS points")
@@ -158,6 +141,9 @@ def parse_args(argv=None) -> argparse.Namespace:
     p.add_argument("--no-pretrained", action="store_true", help="random init (smoke tests only)")
     p.add_argument("--seed", type=int, default=142928)
     p.add_argument("--log-dir", default="runs")
+    p.add_argument("--backbone", default=M.BACKBONE, help="architecture (model.py BACKBONE options)")
+    p.add_argument("--save-last", action="store_true",
+                   help="save the final epoch instead of the best on --val-csv (when val is not a clean holdout)")
     return p.parse_args(argv)
 
 
@@ -167,7 +153,7 @@ def main(argv=None) -> None:
     np.random.seed(args.seed)
     torch.manual_seed(args.seed)
     device = resolve_device()
-    print(f"[setup] device={device} backbone={M.BACKBONE} clusters={M.NUM_CLUSTERS}")
+    print(f"[setup] device={device} backbone={args.backbone} clusters={M.NUM_CLUSTERS}")
 
     paths, latlon = [], []
     for csv in args.train_csv:
@@ -178,7 +164,7 @@ def main(argv=None) -> None:
     if len(paths) == 0:
         raise SystemExit("No training images found")
     val_csv = PROJECT_ROOT / args.val_csv if not Path(args.val_csv).is_absolute() else Path(args.val_csv)
-    val_images, val_y = P.prepare_data(str(val_csv))  # exactly the leaderboard preprocessing
+    val_images, val_y = P.prepare_data(str(val_csv))
     val_latlon = val_y.numpy()
 
     train_ds = CachedImageDataset(paths, latlon, train_transform(), args.cache_size)
@@ -186,7 +172,7 @@ def main(argv=None) -> None:
                         num_workers=args.num_workers, pin_memory=device.type == "cuda",
                         persistent_workers=args.num_workers > 0)
 
-    net = M.GeoNet(pretrained=not args.no_pretrained)
+    net = M.GeoNet(backbone=args.backbone, pretrained=not args.no_pretrained)
     init_centers(net, latlon, args.seed)
     net.to(device)
 
@@ -222,7 +208,7 @@ def main(argv=None) -> None:
             images, target = images.to(device, non_blocking=True), target.to(device, non_blocking=True)
             with torch.autocast(device_type=device.type, dtype=torch.float16, enabled=use_amp):
                 xy, logits = net.forward_parts(images)
-            dist = torch.sqrt(((xy - target) ** 2).sum(dim=1) + 1e-8)  # model units (1 = 100 m)
+            dist = torch.sqrt(((xy - target) ** 2).sum(dim=1) + 1e-8)
             nearest = torch.cdist(target, net.centers.float()).argmin(dim=1)
             ce = F.cross_entropy(logits.float(), nearest, label_smoothing=0.1)
             loss = dist.mean() + args.cls_weight * ce
@@ -241,7 +227,7 @@ def main(argv=None) -> None:
         record = {"epoch": epoch, "train_loss": run_loss / n, "train_dist_m": run_dist / n, **metrics,
                   "seconds": time.time() - t0}
         history.append(record)
-        improved = metrics["mean_m"] < best
+        improved = epoch == args.epochs if args.save_last else metrics["mean_m"] < best
         if improved:
             best = metrics["mean_m"]
             torch.save(net.state_dict(), output)
@@ -253,7 +239,7 @@ def main(argv=None) -> None:
     log_dir = PROJECT_ROOT / args.log_dir
     log_dir.mkdir(parents=True, exist_ok=True)
     log_path = log_dir / f"train_{time.strftime('%Y%m%d_%H%M%S')}.json"
-    log_path.write_text(json.dumps({"args": vars(args), "backbone": M.BACKBONE, "baseline_mean_m": baseline_mean,
+    log_path.write_text(json.dumps({"args": vars(args), "backbone": args.backbone, "baseline_mean_m": baseline_mean,
                                     "best_val_mean_m": best, "history": history}, indent=2))
     print(f"[done] best validation mean distance {best:.2f} m -> {output}  (log: {log_path})")
 

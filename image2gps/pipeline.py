@@ -1,14 +1,4 @@
-"""Dataset pipeline: extract EXIF -> validate & group locations -> leakage-free split.
-
-Usage (from the project root):
-    python -m image2gps.pipeline all          # run every stage
-    python -m image2gps.pipeline extract      # data/raw/** -> data/interim/raw_metadata.csv
-    python -m image2gps.pipeline validate     # -> data/processed/metadata.csv + reports
-    python -m image2gps.pipeline split        # -> data/processed/{train,validation,test}.csv
-    python -m image2gps.pipeline export-hf    # -> data/hf_dataset/ (Hugging Face imagefolder)
-
-Original images are never modified or deleted.
-"""
+"""Dataset pipeline: extract EXIF -> validate & group locations -> leakage-free split."""
 from __future__ import annotations
 
 import argparse
@@ -34,7 +24,7 @@ MODEL_COLUMNS = ["image_path", "latitude", "longitude", "location_id", "collecto
 
 
 class PipelineError(Exception):
-    """Fatal pipeline error (missing input, bad config, empty dataset)."""
+    pass
 
 
 @dataclass
@@ -84,9 +74,7 @@ class Config:
             raise PipelineError(f"Invalid config {path}: {exc}") from exc
 
 
-# --------------------------------------------------------------------------- extract
 def extract_records(raw_dir: Path, root: Path) -> pd.DataFrame:
-    """Read every file under raw_dir/<collector>/ into one row (errors kept as rows)."""
     if not raw_dir.is_dir():
         raise PipelineError(f"Raw image directory not found: {raw_dir}")
     rows: List[dict] = []
@@ -116,9 +104,7 @@ def extract_records(raw_dir: Path, root: Path) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
-# --------------------------------------------------------------------------- validate
 def validate_records(df: pd.DataFrame, boundary: Boundary) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Split records into (clean, rejected). Rejected has a `reason` column."""
     reasons: List[Optional[str]] = []
     seen_hashes: Dict[str, str] = {}
     for row in df.itertuples(index=False):
@@ -156,21 +142,13 @@ def _seconds(ts: Optional[str]) -> Optional[float]:
 
 def group_locations(df: pd.DataFrame, radius_m: float, time_gap_s: float = 0.0,
                     time_link_max_m: float = 0.0) -> pd.DataFrame:
-    """Assign a deterministic `location_id` to every image.
-
-    An image joins (1) the previous image's group if the same collector shot it within
-    `time_gap_s` seconds and it is within `time_link_max_m` of that group's center
-    (keeps one 8-photo burst together despite GPS jitter); otherwise (2) the nearest
-    existing group whose center is within `radius_m`; otherwise (3) a new group.
-    Group centers are the running mean of member coordinates.
-    """
     if df.empty:
         return df.assign(location_id=pd.Series(dtype=str))
     order = df.assign(_ts=df["timestamp"].map(_seconds))
     order = order.assign(_ts_sort=order["_ts"].fillna(np.inf))
     order = order.sort_values(["collector", "_ts_sort", "image_path"], kind="mergesort")
 
-    sums: List[List[float]] = []  # [sum_lat, sum_lon, count]
+    sums: List[List[float]] = []
     assignment: Dict[int, int] = {}
     prev_idx = prev_group = None
     for idx, row in order.iterrows():
@@ -222,15 +200,13 @@ def location_summary(df: pd.DataFrame, review_min: int, review_max: int) -> pd.D
     return summary
 
 
-# --------------------------------------------------------------------------- split
 def split_locations(location_ids, seed: int, fractions: Dict[str, float]) -> Dict[str, str]:
-    """Deterministically assign whole locations to train/validation/test."""
     locs = sorted(set(location_ids))
     n = len(locs)
     perm = np.random.default_rng(seed).permutation(n)
     n_test = int(round(n * fractions["test"]))
     n_val = int(round(n * fractions["validation"]))
-    if n >= 3:  # guarantee every split is non-empty when possible
+    if n >= 3:
         n_test = max(n_test, 1 if fractions["test"] > 0 else 0)
         n_val = max(n_val, 1 if fractions["validation"] > 0 else 0)
     mapping = {}
@@ -249,7 +225,6 @@ def check_leakage(splits: Dict[str, pd.DataFrame]) -> None:
                 owner[value] = name
 
 
-# --------------------------------------------------------------------------- stages
 def stage_extract(cfg: Config) -> pd.DataFrame:
     df = extract_records(cfg.raw_dir, cfg.root)
     cfg.interim_dir.mkdir(parents=True, exist_ok=True)
@@ -318,7 +293,6 @@ def stage_split(cfg: Config) -> Dict[str, pd.DataFrame]:
 
 
 def stage_export_hf(cfg: Config, out_dir: Path) -> None:
-    """Copy accepted images into a Hugging Face `imagefolder` layout with metadata.csv per split."""
     for name in SPLITS:
         split_csv = cfg.processed_dir / f"{name}.csv"
         if not split_csv.is_file():

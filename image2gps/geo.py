@@ -8,7 +8,6 @@ EARTH_RADIUS_M = 6_371_000.0
 
 
 def haversine_m(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
-    """Great-circle distance in meters (same formula as the leaderboard)."""
     phi1, phi2 = math.radians(lat1), math.radians(lat2)
     dphi = math.radians(lat2 - lat1)
     dlambda = math.radians(lon2 - lon1)
@@ -17,10 +16,6 @@ def haversine_m(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
 
 
 def to_local_m(lat: float, lon: float, lat0: float, lon0: float) -> tuple[float, float]:
-    """Equirectangular projection to (east, north) meters around an origin.
-
-    Accurate to well under a centimeter over a few hundred meters.
-    """
     m_per_deg_lat = EARTH_RADIUS_M * math.pi / 180.0
     m_per_deg_lon = m_per_deg_lat * math.cos(math.radians(lat0))
     return (lon - lon0) * m_per_deg_lon, (lat - lat0) * m_per_deg_lat

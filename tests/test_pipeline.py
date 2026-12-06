@@ -13,7 +13,7 @@ from tests.helpers import write_gps_jpeg
 
 BOUNDARY = Boundary(39.9497, 39.9540, -75.1942, -75.1888)
 LAT0, LON0 = 39.9520, -75.1915
-M_LAT = 1 / 111_195.0  # degrees per meter of latitude
+M_LAT = 1 / 111_195.0
 
 
 @pytest.mark.parametrize("ref,sign", [("N", 1), ("S", -1), ("E", 1), ("W", -1)])
@@ -43,7 +43,7 @@ def test_read_record_roundtrip(tmp_path):
     assert rec["latitude"] == pytest.approx(LAT0, abs=1e-7)
     assert rec["longitude"] == pytest.approx(LON0, abs=1e-7)
     assert rec["timestamp"] == "2026-10-20T14:03:05"
-    assert (rec["width"], rec["height"]) == (48, 64)  # orientation 6 -> rotated upright
+    assert (rec["width"], rec["height"]) == (48, 64)
 
 
 def test_read_record_missing_gps(tmp_path):
@@ -57,8 +57,8 @@ def _frame(points):
 
 
 def test_grouping_five_meter_radius():
-    pts = [("a", LAT0, LON0, None), ("a", LAT0 + 3 * M_LAT, LON0, None),  # 3 m apart -> same
-           ("a", LAT0 + 20 * M_LAT, LON0, None)]                           # 20 m -> new
+    pts = [("a", LAT0, LON0, None), ("a", LAT0 + 3 * M_LAT, LON0, None),
+           ("a", LAT0 + 20 * M_LAT, LON0, None)]
     out = pl.group_locations(_frame(pts), radius_m=5.0)
     assert out["location_id"].tolist() == ["loc_0001", "loc_0001", "loc_0002"]
 

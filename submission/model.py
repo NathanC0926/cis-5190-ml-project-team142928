@@ -1,18 +1,4 @@
-"""Image2GPS leaderboard model (Project A).
-
-Architecture
-    ImageNet-pretrained CNN backbone -> pooled features -> two heads:
-      * classification over K "anchor" locations (k-means centers of the training GPS points)
-      * a small 2-D regression residual
-    prediction = sum_k softmax(logits)_k * center_k + residual
-in a local metric frame (east/north meters around a fixed campus origin, scaled by 100 m).
-Training minimizes the predicted-to-true distance directly (the leaderboard metric)
-plus an auxiliary cross-entropy on the nearest anchor.
-
-Everything needed for inference is either hard-coded below (origin, scale, image stats)
-or saved in the state_dict (backbone/heads + the `centers` buffer), so the grader can
-load model.pt into `Model().model` and call predict().
-"""
+"""Image2GPS leaderboard model (Project A)."""
 from __future__ import annotations
 
 import math
@@ -26,14 +12,16 @@ from PIL import Image, ImageOps
 from torch import nn
 from torchvision import models
 
-# ---- architecture (must match the checkpoint) --------------------------------------
-BACKBONE = "convnext_tiny"  # one of: resnet18, resnet50, efficientnet_b0, convnext_tiny
+BACKBONE = "convnext_tiny"
 NUM_CLUSTERS = 32
+GALLERY_SIZE = 1782
+KNN_K = 80
+KNN_TEMP = 0.03
+BLEND_ALPHA = 0.5
 
-# ---- hard-coded coordinate frame -----------------------------------------------------
-ORIGIN_LAT = 39.9519  # roughly the center of the 33rd/34th/Walnut/Spruce block
+ORIGIN_LAT = 39.9519
 ORIGIN_LON = -75.1915
-COORD_SCALE_M = 100.0  # 1.0 model unit == 100 m
+COORD_SCALE_M = 100.0
 EARTH_RADIUS_M = 6_371_000.0
 M_PER_DEG_LAT = EARTH_RADIUS_M * math.pi / 180.0
 M_PER_DEG_LON = M_PER_DEG_LAT * math.cos(math.radians(ORIGIN_LAT))
@@ -44,9 +32,7 @@ IMAGE_STD = (0.229, 0.224, 0.225)
 WEIGHT_FILES = ("model.pt", "model.pth")
 
 
-# ---- coordinate helpers ---------------------------------------------------------------
 def degrees_to_local(latlon: torch.Tensor) -> torch.Tensor:
-    """[N, 2] (lat, lon) degrees -> [N, 2] (east, north) in model units. Uses float64 math."""
     latlon = latlon.to(torch.float64)
     east = (latlon[:, 1] - ORIGIN_LON) * M_PER_DEG_LON / COORD_SCALE_M
     north = (latlon[:, 0] - ORIGIN_LAT) * M_PER_DEG_LAT / COORD_SCALE_M
@@ -54,7 +40,6 @@ def degrees_to_local(latlon: torch.Tensor) -> torch.Tensor:
 
 
 def local_to_degrees(xy: torch.Tensor) -> torch.Tensor:
-    """[N, 2] (east, north) model units -> [N, 2] (lat, lon) degrees in float64."""
     xy = xy.to(torch.float64)
     lat = ORIGIN_LAT + xy[:, 1] * COORD_SCALE_M / M_PER_DEG_LAT
     lon = ORIGIN_LON + xy[:, 0] * COORD_SCALE_M / M_PER_DEG_LON
@@ -62,10 +47,6 @@ def local_to_degrees(xy: torch.Tensor) -> torch.Tensor:
 
 
 def normalize_images(x: torch.Tensor) -> torch.Tensor:
-    """uint8 [0,255] or float [0,1] images -> ImageNet-normalized float32 at 224x224.
-
-    Float input outside [0, 1] is assumed to be normalized already.
-    """
     if x.dtype == torch.uint8:
         x = x.float().div_(255.0)
         already_normalized = False
@@ -81,9 +62,7 @@ def normalize_images(x: torch.Tensor) -> torch.Tensor:
     return (x - mean) / std
 
 
-# ---- network --------------------------------------------------------------------------
 def build_backbone(name: str, pretrained: bool) -> Tuple[nn.Module, int]:
-    """Return (feature extractor producing [N, D], D)."""
     if name == "resnet18":
         net = models.resnet18(weights=models.ResNet18_Weights.DEFAULT if pretrained else None)
         dim = net.fc.in_features
@@ -99,15 +78,13 @@ def build_backbone(name: str, pretrained: bool) -> Tuple[nn.Module, int]:
     elif name == "convnext_tiny":
         net = models.convnext_tiny(weights=models.ConvNeXt_Tiny_Weights.DEFAULT if pretrained else None)
         dim = net.classifier[-1].in_features
-        net.classifier[-1] = nn.Identity()  # keeps LayerNorm2d + Flatten
+        net.classifier[-1] = nn.Identity()
     else:
         raise ValueError(f"Unknown backbone {name!r}")
     return net, dim
 
 
 class GeoNet(nn.Module):
-    """Backbone + anchor-classification head + residual head. Works in model units."""
-
     def __init__(self, backbone: str = BACKBONE, num_clusters: int = NUM_CLUSTERS,
                  pretrained: bool = False, dropout: float = 0.2) -> None:
         super().__init__()
@@ -117,11 +94,27 @@ class GeoNet(nn.Module):
         self.reg_head = nn.Linear(dim, 2)
         nn.init.zeros_(self.reg_head.weight)
         nn.init.zeros_(self.reg_head.bias)
-        # Anchor locations in model units; filled by train.py (k-means) and saved in model.pt.
         self.register_buffer("centers", torch.zeros(num_clusters, 2))
+        self.register_buffer("gallery_feats", torch.zeros(GALLERY_SIZE, dim))
+        self.register_buffer("gallery_xy", torch.zeros(GALLERY_SIZE, 2))
+
+    def load_state_dict(self, state_dict, strict: bool = True, assign: bool = False):
+        state = dict(state_dict)
+        for key in ("gallery_feats", "gallery_xy"):
+            state.setdefault(key, getattr(self, key))
+        return super().load_state_dict(state, strict=strict, assign=assign)
+
+    def knn_xy(self, feats: torch.Tensor) -> torch.Tensor | None:
+        valid = self.gallery_feats.abs().sum(dim=1) > 0
+        if not bool(valid.any()):
+            return None
+        gal, gal_xy = self.gallery_feats[valid].float(), self.gallery_xy[valid].float()
+        sim = F.normalize(feats.float(), dim=1) @ gal.T
+        top, idx = sim.topk(min(KNN_K, gal.shape[0]), dim=1)
+        w = ((top - top[:, :1]) / KNN_TEMP).softmax(dim=1)
+        return (w.unsqueeze(-1) * gal_xy[idx]).sum(dim=1)
 
     def forward_parts(self, images: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
-        """images: ImageNet-normalized float [N,3,224,224] -> (xy [N,2], logits [N,K])."""
         feats = self.dropout(self.backbone(images))
         logits = self.cls_head(feats)
         probs = logits.float().softmax(dim=1)
@@ -129,10 +122,15 @@ class GeoNet(nn.Module):
         return xy, logits
 
     def forward(self, images: torch.Tensor) -> torch.Tensor:
-        return self.forward_parts(images)[0]
+        if self.training:
+            return self.forward_parts(images)[0]
+        feats = self.backbone(images)
+        probs = self.cls_head(feats).float().softmax(dim=1)
+        xy = probs @ self.centers.float() + self.reg_head(feats).float()
+        knn = self.knn_xy(feats)
+        return xy if knn is None else BLEND_ALPHA * xy + (1.0 - BLEND_ALPHA) * knn
 
 
-# ---- leaderboard wrapper ---------------------------------------------------------------
 def _load_path(path: Any) -> torch.Tensor:
     with Image.open(path) as img:
         img.draft("RGB", (IMAGE_SIZE[0] * 2, IMAGE_SIZE[1] * 2))
@@ -146,14 +144,12 @@ def _pil_to_tensor(img: Image.Image) -> torch.Tensor:
 
 
 class Model(nn.Module):
-    """Instantiable with no arguments; `predict(batch)` returns [[lat, lon], ...] in degrees."""
-
     def __init__(self, weights_path: str | Path | None = None,
                  device: str | torch.device | None = None) -> None:
         super().__init__()
         self.device = torch.device(device) if device else torch.device(
             "cuda" if torch.cuda.is_available() else "cpu")
-        self.model = GeoNet(pretrained=False)  # weights come from model.pt, never downloaded
+        self.model = GeoNet(pretrained=False)
         self._load_weights(weights_path)
         self.model.to(self.device)
         self.model.eval()
@@ -166,7 +162,7 @@ class Model(nn.Module):
             candidates = [here / name for name in WEIGHT_FILES]
         path = next((p for p in candidates if p.is_file()), None)
         if path is None:
-            return  # the grader loads model.pt itself after construction
+            return
         checkpoint = torch.load(path, map_location="cpu")
         state = checkpoint.get("state_dict", checkpoint) if isinstance(checkpoint, dict) else checkpoint
         state = {k[len("module."):] if k.startswith("module.") else k: v for k, v in state.items()}
@@ -192,7 +188,6 @@ class Model(nn.Module):
         raise TypeError(f"Unsupported sample type: {type(sample)}")
 
     def forward(self, batch: Any) -> torch.Tensor:
-        """Batch (tensor [N,3,H,W] or iterable of samples) -> [N, 2] float64 (lat, lon)."""
         if isinstance(batch, torch.Tensor) and batch.ndim == 4:
             x = batch
         else:

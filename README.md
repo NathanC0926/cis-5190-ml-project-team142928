@@ -34,6 +34,25 @@ python -m image2gps.pipeline export-hf    # data/hf_dataset/ for the Hugging Fac
 python -m pytest -q
 ```
 
+Final submission model (ConvNeXt-T on train+validation, plus a retrieval gallery stored in `model.pt`):
+
+```bash
+python -m image2gps.train --train-csv data/processed/train.csv data/processed/validation.csv \
+    --val-csv data/processed/test.csv --save-last --epochs 12 --output submission/model_trval.pt
+python -m image2gps.gallery --weights submission/model_trval.pt \
+    --csv data/processed/train.csv data/processed/validation.csv --output submission/model.pt
+```
+
+Exploration (frozen-backbone comparison, ensembles, figures in `data/reports/figures/`):
+
+```bash
+python -m image2gps.explore cache                         # 224x224 tensors of every split
+python -m image2gps.explore features resnet50 swin_t ...  # or ft:<label>=<checkpoint>[:<backbone>]
+python -m image2gps.explore heads                         # kNN / ridge / anchor heads -> data/reports/explore_heads.csv
+python -m image2gps.explore combine run2=submission/model_run2.pt effb0=submission/model_effb0.pt:efficientnet_b0
+python -m image2gps.eda && python -m image2gps.eda results
+```
+
 Check `data/reports/rejected_images.csv` and `location_summary.csv` (flags groups with <6 or >10 photos)
 before training. Confirm the boundary in `configs/dataset.json` on a map and set `"confirmed": true`.
 

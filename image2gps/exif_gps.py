@@ -16,18 +16,17 @@ TAG_ORIENTATION = 274
 
 
 class ImageReadError(Exception):
-    """Raised when a file cannot be decoded as an image."""
+    pass
 
 
 def _to_float(value: Any) -> float:
-    if isinstance(value, tuple) and len(value) == 2:  # (numerator, denominator)
+    if isinstance(value, tuple) and len(value) == 2:
         num, den = value
         return float(num) / float(den)
     return float(value)
 
 
 def dms_to_decimal(dms: Sequence[Any], ref: str) -> float:
-    """Convert EXIF (degrees, minutes, seconds) rationals to signed decimal degrees."""
     if len(dms) != 3:
         raise ValueError(f"Expected 3 DMS components, got {dms!r}")
     degrees, minutes, seconds = (_to_float(v) for v in dms)
@@ -60,12 +59,6 @@ def _parse_timestamp(raw: Any) -> Optional[str]:
 
 
 def read_image_record(path: Path) -> dict:
-    """Return latitude/longitude/timestamp/size for one image.
-
-    Latitude/longitude are None when GPS is missing or malformed.
-    Width/height are the upright (EXIF-orientation-corrected) dimensions.
-    Raises ImageReadError if the file cannot be decoded.
-    """
     try:
         with Image.open(path) as img:
             img.load()
@@ -73,7 +66,7 @@ def read_image_record(path: Path) -> dict:
             upright = ImageOps.exif_transpose(img)
             width, height = upright.size
             image_format = img.format
-    except Exception as exc:  # PIL raises many exception types for bad files
+    except Exception as exc:
         raise ImageReadError(f"{type(exc).__name__}: {exc}") from exc
 
     lat = lon = None
