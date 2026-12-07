@@ -13,7 +13,8 @@ from torchvision import models
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "submission"))
-import model as M  # noqa: E402
+sys.path.insert(0, str(ROOT / "image2gps"))
+import geonet as M  # noqa: E402
 import preprocess as P  # noqa: E402
 
 SPLITS = ("train", "validation", "test")

@@ -1,4 +1,4 @@
-"""Attach a retrieval gallery to a trained checkpoint (see the retrieval blend in submission/model.py)."""
+"""Attach a retrieval gallery to a trained checkpoint (see the retrieval blend in image2gps/geonet.py)."""
 from __future__ import annotations
 
 import argparse
@@ -10,7 +10,8 @@ import torch.nn.functional as F
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "submission"))
-import model as M  # noqa: E402
+sys.path.insert(0, str(ROOT / "image2gps"))
+import geonet as M  # noqa: E402
 import preprocess as P  # noqa: E402
 
 

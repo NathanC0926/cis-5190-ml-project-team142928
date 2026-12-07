@@ -1,4 +1,4 @@
-"""Train the Image2GPS model defined in submission/model.py."""
+"""Train the ConvNeXt regression model defined in image2gps/geonet.py."""
 from __future__ import annotations
 
 import argparse
@@ -24,7 +24,7 @@ from torchvision import transforms as T
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from submission import model as M  # noqa: E402
+from image2gps import geonet as M  # noqa: E402
 from submission import preprocess as P  # noqa: E402
 
 
@@ -128,7 +128,7 @@ def parse_args(argv=None) -> argparse.Namespace:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--train-csv", nargs="+", default=["data/processed/train.csv"])
     p.add_argument("--val-csv", default="data/processed/validation.csv")
-    p.add_argument("--output", default="submission/model.pt")
+    p.add_argument("--output", default="submission/model_geonet.pt")
     p.add_argument("--epochs", type=int, default=25)
     p.add_argument("--batch-size", type=int, default=32)
     p.add_argument("--lr", type=float, default=1e-3, help="learning rate of the heads")
