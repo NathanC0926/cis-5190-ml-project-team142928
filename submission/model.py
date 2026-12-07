@@ -13,11 +13,11 @@ from torch import nn
 from torchvision import models
 
 BACKBONE = "convnext_tiny"
-NUM_CLUSTERS = 32
-GALLERY_SIZE = 1782
-KNN_K = 80
+NUM_CLUSTERS = 64
+GALLERY_SIZE = 2400
+KNN_K = 20
 KNN_TEMP = 0.03
-BLEND_ALPHA = 0.5
+BLEND_ALPHA = 0.2
 
 ORIGIN_LAT = 39.9519
 ORIGIN_LON = -75.1915
@@ -101,7 +101,11 @@ class GeoNet(nn.Module):
     def load_state_dict(self, state_dict, strict: bool = True, assign: bool = False):
         state = dict(state_dict)
         for key in ("gallery_feats", "gallery_xy"):
-            state.setdefault(key, getattr(self, key))
+            own = getattr(self, key)
+            value = state.get(key, own)
+            if value.shape[0] < own.shape[0]:
+                value = torch.cat([value, value.new_zeros(own.shape[0] - value.shape[0], *value.shape[1:])])
+            state[key] = value
         return super().load_state_dict(state, strict=strict, assign=assign)
 
     def knn_xy(self, feats: torch.Tensor) -> torch.Tensor | None:
