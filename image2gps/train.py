@@ -141,6 +141,7 @@ def parse_args(argv=None) -> argparse.Namespace:
     p.add_argument("--no-pretrained", action="store_true", help="random init (smoke tests only)")
     p.add_argument("--seed", type=int, default=142928)
     p.add_argument("--log-dir", default="runs")
+    p.add_argument("--num-clusters", type=int, default=M.NUM_CLUSTERS)
     p.add_argument("--backbone", default=M.BACKBONE, help="architecture (model.py BACKBONE options)")
     p.add_argument("--save-last", action="store_true",
                    help="save the final epoch instead of the best on --val-csv (when val is not a clean holdout)")
@@ -153,7 +154,7 @@ def main(argv=None) -> None:
     np.random.seed(args.seed)
     torch.manual_seed(args.seed)
     device = resolve_device()
-    print(f"[setup] device={device} backbone={args.backbone} clusters={M.NUM_CLUSTERS}")
+    print(f"[setup] device={device} backbone={args.backbone} clusters={args.num_clusters}")
 
     paths, latlon = [], []
     for csv in args.train_csv:
@@ -172,7 +173,7 @@ def main(argv=None) -> None:
                         num_workers=args.num_workers, pin_memory=device.type == "cuda",
                         persistent_workers=args.num_workers > 0)
 
-    net = M.GeoNet(backbone=args.backbone, pretrained=not args.no_pretrained)
+    net = M.GeoNet(backbone=args.backbone, num_clusters=args.num_clusters, pretrained=not args.no_pretrained)
     init_centers(net, latlon, args.seed)
     net.to(device)
 
