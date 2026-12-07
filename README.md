@@ -1,7 +1,7 @@
 # Image2GPS — CIS 4190/5190 Final Project (Group 142928)
 
 Predict where on Penn's campus (33rd–34th St × Walnut–Spruce) a photo was taken.
-Leaderboard metric: mean haversine distance in meters (lower is better).
+Leaderboard metric: mean haversine distance in meters.
 
 ## Layout
 
@@ -21,8 +21,6 @@ py -3.11 -m venv .venv
 .venv/Scripts/python -m pip install "torch==2.9.1" torchvision --index-url https://download.pytorch.org/whl/cpu
 .venv/Scripts/python -m pip install numpy pandas scikit-learn pillow pytest
 ```
-(On Colab/GPU, install the CUDA build of torch instead.)
-
 ## Workflow
 
 ```bash
@@ -68,10 +66,3 @@ can be switched to `resnet18`, `resnet50` or `efficientnet_b0` (retrain after ch
 
 CPU inference ≈ 60 ms/image (7-minute limit ≈ 7,000 images). `model.pt` is ~110 MB and gitignored.
 
-## Photo collection checklist
-
-- iPhone: Settings → Camera → Formats → **Most Compatible** (JPEG); Settings → Privacy → Location
-  Services → Camera → **While Using**. Android: camera settings → **Location tags** on.
-- Stand on a walkway, hold the phone upright, no zoom, take 8 photos while turning; move 8–15 m.
-- Transfer **originals** (USB cable, AirDrop, Google Photos/iCloud "download original").
-  Never via iMessage/WhatsApp/Slack/email — they strip the GPS EXIF.
