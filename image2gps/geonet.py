@@ -1,4 +1,4 @@
-"""Image2GPS leaderboard model (Project A)."""
+"""ConvNeXt anchor-classification + regression model (superseded by the MegaLoc model in submission/model.py)."""
 from __future__ import annotations
 
 import math

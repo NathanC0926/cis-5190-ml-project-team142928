@@ -25,8 +25,6 @@
 \setlength{\floatsep}{6pt}
 \setlength{\emergencystretch}{2em}
 
-\newcommand{\TBD}[1]{\textcolor{red}{[TBD: #1]}}
-
 \newcommand{\head}[4]{
 \thispagestyle{plain}
 \newpage
@@ -58,7 +56,7 @@ The metric is the mean Haversine distance on a hidden set of 120 photos, with in
 \item \textbf{Dataset.} We collected and cleaned 2,178 geotagged walkway photos at 110 capture points and published them on Hugging Face\footnote{Dataset: \url{https://huggingface.co/datasets/nanoking308/cis5450-final-project}. Code: \url{https://github.com/NathanC0926/cis-5190-ml-project-team142928}.}. Splits are made by location, so no test location is seen in training.
 \item \textbf{Model.} We frame Image2GPS as \emph{visual place recognition}. A pretrained MegaLoc~\cite{megaloc} network (a DINOv2~\cite{dinov2} model trained for place recognition) describes the query, and we return the similarity-weighted location of its 5 most similar photos in our geotagged gallery. The network and the whole gallery fit in one \texttt{model.pt}, re-implemented in plain PyTorch.
 \item \textbf{Result.} \textbf{8.72\,m} on the hidden set, \textbf{6th of 29} (alias ``Ben Franklin's Compass''). This is 86\% below the 63.41\,m course baseline, at 0.19\,s/image on the backend CPU.
-\item \textbf{Findings.} The choice of \emph{descriptor} dominated: place-recognition features cut error 2--3$\times$ compared with ImageNet or generic DINOv2 features, and no post-processing we tried helped by more than 0.5\,m. Adding 396 gallery photos clearly helped internally (17.2 to 14.9\,m on the same queries) but scored worse on the leaderboard (9.84 vs.\ 8.72\,m). We show this gap is within the noise of a 120-photo test set.
+\item \textbf{Findings.} The choice of \emph{descriptor} dominated: place-recognition features cut error 2--3.5$\times$ compared with ImageNet or generic DINOv2 features, and no post-processing we tried helped by more than 0.5\,m. Adding 396 gallery photos clearly helped internally (17.2 to 14.9\,m on the same queries) but scored worse on the leaderboard (9.84 vs.\ 8.72\,m). We show this gap is within the noise of a 120-photo test set.
 \end{itemize}
 
 \section{Core Components}
@@ -171,7 +169,7 @@ Dec 7 & MegaLoc kNN, 2,188-photo gallery (``Locust Walk Ledger'') & 9.84 & -- \\
 \textbf{Validation and benchmarks.}
 \begin{itemize}
 \item Port vs.\ official model: maximum descriptor difference $4.1\times10^{-8}$. Rounding to fp16 leaves metrics unchanged (16.83 vs.\ 16.90\,m).
-\item 46 \texttt{pytest} contract tests pass: every CSV column alias, one output per row in order, no-argument instantiation, a checkpoint round-trip through the course evaluator, an import allow-list, and a CPU time budget.
+\item 46 \texttt{pytest} tests pass, including contract tests for every CSV column alias, one output per row in order, no-argument instantiation, a checkpoint round-trip through the course evaluator, an import allow-list, and a CPU time budget.
 \item Inference is 168\,ms/image on a laptop CPU and 191\,ms on the backend: 23\,s for the hidden set, against a 7-minute limit.
 \end{itemize}
 
@@ -179,7 +177,7 @@ Dec 7 & MegaLoc kNN, 2,188-photo gallery (``Locust Walk Ledger'') & 9.84 & -- \\
 
 \textbf{Regression} (as in PlaNet~\cite{planet} and the course ResNet-18 baseline) is compact and fast, but must memorise the campus from limited data and interpolates poorly between capture points. \textbf{Retrieval} (NetVLAD~\cite{netvlad}, SALAD, MegaLoc) needs a gallery at test time and is bounded by how densely the gallery covers the campus. In return it is precise wherever coverage is dense and improves with more data without retraining.
 
-\textbf{Results.} \Cref{fig:models} compares frozen backbones with the same kNN protocol on dataset v1. The baseline ResNet-18 regressor scores 63.41\,m on the hidden set; frozen ImageNet ConvNeXt-T kNN reaches 38.1\,m (spot CV) and 59.5\,m (unseen location), and generic DINOv2 features reach 26.5--30.3\,m. MegaLoc, trained for place recognition, reaches \textbf{13.0\,m / 16.9\,m} without any fine-tuning on our photos---a 3--5$\times$ gain over generic descriptors and an order of magnitude over the regression baseline. Its cost is size: 488\,MB and 0.19\,s/image versus roughly 10\,MB and 10\,ms for the course baseline.
+\textbf{Results.} \Cref{fig:models} compares frozen backbones with the same kNN protocol on dataset v1. The baseline ResNet-18 regressor scores 63.41\,m on the hidden set; frozen ImageNet ConvNeXt-T kNN reaches 38.1\,m (spot CV) and 59.5\,m (unseen location), and generic DINOv2 features reach 26.5--30.3\,m. MegaLoc, trained for place recognition, reaches \textbf{13.0\,m / 16.9\,m} without any fine-tuning on our photos---a 2--3.5$\times$ gain over generic descriptors. On the hidden set it is 7$\times$ better than the regression baseline (8.72 vs.\ 63.41\,m). Its cost is size: 488\,MB and 0.19\,s/image versus roughly 10\,MB and 10\,ms for the course baseline.
 
 \begin{table}[t]
 \centering\footnotesize\setlength{\tabcolsep}{4pt}

@@ -10,9 +10,13 @@ Leaderboard metric: mean haversine distance in meters (lower is better).
 | `data/raw/<collector>/` | **Put original phone photos here** (one folder per person, gitignored) |
 | `configs/dataset.json` | Boundary box, grouping radius, split fractions, seed = group ID |
 | `image2gps/pipeline.py` | EXIF extraction → validation → location grouping → leakage-free split |
-| `image2gps/train.py` | Trains the model in `submission/model.py`, saves best to `submission/model.pt` |
+| `image2gps/build_submission.py` | Builds `submission/model.pt`: MegaLoc weights + gallery descriptors |
+| `image2gps/lab.py`, `postproc.py`, `rerank.py` | Retrieval experiments (image cache, descriptors, kNN evaluation) |
+| `image2gps/geonet.py`, `train.py`, `gallery.py` | Earlier ConvNeXt regression model and its training script |
 | `submission/` | **Leaderboard files**: `model.py`, `preprocess.py`, `model.pt` |
 | `starter/` | Course starter code, evaluator and baseline |
+| `demo/app.py` | Gradio demo using the submission model |
+| `report/` | Final report and figure script |
 
 ## Setup
 
@@ -27,23 +31,24 @@ py -3.11 -m venv .venv
 
 ```bash
 python -m image2gps.pipeline all          # build data/processed/{train,validation,test}.csv + data/reports/
-python -m image2gps.train --epochs 25     # writes submission/model.pt
+python -m image2gps.lab cache             # 224x224 cache of every labeled image (data/interim/lab/)
+python -m image2gps.build_submission      # writes submission/model.pt
 python starter/eval_project_a.py --model submission/model.py --preprocess submission/preprocess.py \
     --weights submission/model.pt --csv data/processed/test.csv
 python -m image2gps.pipeline export-hf    # data/hf_dataset/ for the Hugging Face dataset upload
 python -m pytest -q
 ```
 
-Final submission model (ConvNeXt-T on train+validation, plus a retrieval gallery stored in `model.pt`):
+Earlier ConvNeXt-T model (`image2gps/geonet.py`), trained on train+validation with a retrieval gallery:
 
 ```bash
 python -m image2gps.train --train-csv data/processed/train.csv data/processed/validation.csv \
     --val-csv data/processed/test.csv --save-last --epochs 12 --output submission/model_trval.pt
 python -m image2gps.gallery --weights submission/model_trval.pt \
-    --csv data/processed/train.csv data/processed/validation.csv --output submission/model.pt
+    --csv data/processed/train.csv data/processed/validation.csv --output submission/model_convnext.pt
 ```
 
-Exploration (frozen-backbone comparison, ensembles, figures in `data/reports/figures/`):
+Exploration for the ConvNeXt model (frozen-backbone comparison, ensembles, figures in `data/reports/figures/`):
 
 ```bash
 python -m image2gps.explore cache                         # 224x224 tensors of every split
@@ -58,15 +63,11 @@ before training. Confirm the boundary in `configs/dataset.json` on a map and set
 
 ## Model
 
-`submission/model.py`: ImageNet-pretrained ConvNeXt-Tiny backbone with two heads in a local
-east/north meter frame — softmax over 32 k-means "anchor" locations (weighted average of anchors)
-plus a regression residual. Loss = predicted-to-true distance (the leaderboard metric) +
-0.3 × anchor cross-entropy. Augmentations target the test set's distribution shifts (lighting,
-blur, framing, tilt, occluders); no horizontal flips. All constants are hard-coded and the anchors
-are a buffer in `model.pt`, so the grader's loader restores everything. `BACKBONE` in `model.py`
-can be switched to `resnet18`, `resnet50` or `efficientnet_b0` (retrain after changing it).
-
-CPU inference ≈ 60 ms/image (7-minute limit ≈ 7,000 images). `model.pt` is ~110 MB and gitignored.
+`submission/model.py`: MegaLoc (DINOv2 ViT-B/14 + SALAD aggregation, re-implemented in plain PyTorch)
+computes an 8448-d descriptor at 322x322. The prediction is a softmax-weighted average (k = 5,
+T = 0.03) of the coordinates of the most similar gallery photos. The gallery descriptors and
+coordinates are buffers in `model.pt`, so the grader's loader restores the whole predictor.
+`model.pt` is gitignored; rebuild it with `python -m image2gps.build_submission`.
 
 ## Photo collection checklist
 

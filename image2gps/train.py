@@ -141,7 +141,7 @@ def parse_args(argv=None) -> argparse.Namespace:
     p.add_argument("--no-pretrained", action="store_true", help="random init (smoke tests only)")
     p.add_argument("--seed", type=int, default=142928)
     p.add_argument("--log-dir", default="runs")
-    p.add_argument("--backbone", default=M.BACKBONE, help="architecture (model.py BACKBONE options)")
+    p.add_argument("--backbone", default=M.BACKBONE, help="architecture (see build_backbone in geonet.py)")
     p.add_argument("--save-last", action="store_true",
                    help="save the final epoch instead of the best on --val-csv (when val is not a clean holdout)")
     return p.parse_args(argv)

@@ -5,7 +5,7 @@
   "processed_dir": "data/processed",
   "reports_dir": "data/reports",
   "boundary": {
-    "_note": "Project spec region: 33rd St to 34th St, Walnut St to Spruce St, with a small margin for GPS noise. Corner coordinates are estimates; confirm on a map before freezing the dataset.",
+    "_note": "33rd St to 34th St, Walnut St to Spruce St, with a small margin for GPS noise.",
     "confirmed": false,
     "min_lat": 39.9497,
     "max_lat": 39.9540,

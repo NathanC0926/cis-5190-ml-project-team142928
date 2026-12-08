@@ -37,7 +37,7 @@ def main(argv=None) -> None:
         print(f"[gallery] {csv}: {len(x)} images")
     feats, xy = torch.cat(feats), torch.cat(xy)
     if len(feats) > M.GALLERY_SIZE:
-        raise SystemExit(f"{len(feats)} gallery images > GALLERY_SIZE={M.GALLERY_SIZE}; raise it in model.py")
+        raise SystemExit(f"{len(feats)} gallery images > GALLERY_SIZE={M.GALLERY_SIZE}; raise it in geonet.py")
     net.gallery_feats.zero_()
     net.gallery_xy.zero_()
     net.gallery_feats[: len(feats)] = feats

@@ -60,7 +60,7 @@ def predict(path: str, hide_spot: bool):
     if idx is not None:
         truth, source = (float(META.latitude[idx]), float(META.longitude[idx])), "dataset label"
         if hide_spot:
-            sim[torch.from_numpy((META.location_id == META.location_id[idx]).to_numpy())] = -float("inf")
+            sim[torch.tensor((META.location_id == META.location_id[idx]).to_numpy())] = -float("inf")
     else:
         rec = read_image_record(Path(path))
         if rec["latitude"] is not None:
