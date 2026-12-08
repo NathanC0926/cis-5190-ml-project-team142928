@@ -1,0 +1,241 @@
+\documentclass[10pt]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath,amsthm,amssymb}
+\usepackage{mathtools,bbm}
+\usepackage{graphicx}
+\usepackage{subcaption}
+\usepackage[colorlinks,linkcolor=blue,urlcolor=blue,citecolor=blue]{hyperref}
+\usepackage[noabbrev]{cleveref}
+\usepackage{courier}
+\usepackage{enumitem}
+\usepackage[parfill]{parskip}
+\usepackage{booktabs}
+\usepackage{xcolor}
+
+\setlist[itemize]{itemsep=0pt, topsep=1pt, parsep=0pt, leftmargin=1.2em}
+\setlist[enumerate]{itemsep=0pt, topsep=1pt, parsep=0pt}
+
+\oddsidemargin 0in
+\evensidemargin 0in
+\textwidth 6.5in
+\topmargin -0.5in
+\textheight 9.0in
+\setlength{\parskip}{5pt}
+\setlength{\textfloatsep}{8pt}
+\setlength{\floatsep}{6pt}
+\setlength{\emergencystretch}{2em}
+
+\newcommand{\TBD}[1]{\textcolor{red}{[TBD: #1]}}
+
+\newcommand{\head}[4]{
+\thispagestyle{plain}
+\newpage
+\setcounter{page}{1}
+\noindent
+\begin{center}
+\framebox{ \vbox{ \hbox to 6.28in
+{CIS 4190/5190: Applied Machine Learning \hfill #1}
+\vspace{4mm}
+\hbox to 6.28in
+{\hfill\large\bf\mbox{#2}\hfill}
+\vspace{4mm}
+\hbox to 6.28in
+{{\it #3 \hfill #4}}
+}}
+\end{center}
+}
+
+\begin{document}
+\head{Fall 2026}{Ben Franklin's Compass: Image2GPS by Visual Place Recognition}{Team: Nathan Chang, Edwin Mui, Christopher Yuen (Group 142928)}{Project: Img2GPS}
+
+\section{Introduction}
+
+We predict where on Penn's campus (33rd--34th St $\times$ Walnut--Spruce St) a phone photo was taken.
+The metric is the mean Haversine distance on a hidden set of 120 photos.
+
+\textbf{Highlights.}
+\begin{itemize}
+\item \textbf{Dataset.} We collected and cleaned 2,178 geotagged walkway photos at 110 capture points and published them on Hugging Face\footnote{Dataset: \url{https://huggingface.co/datasets/nanoking308/cis5450-final-project}. Code: \url{https://github.com/NathanC0926/cis-5190-ml-project-team142928}.}. Splits are made by location, so no test location is seen in training.
+\item \textbf{Model.} We frame Image2GPS as \emph{visual place recognition}. A pretrained MegaLoc~\cite{megaloc} network (a DINOv2~\cite{dinov2} model trained for place recognition) describes the query, and we return the similarity-weighted location of its 5 most similar photos in our geotagged gallery. The network and the whole gallery fit in one \texttt{model.pt}, re-implemented in plain PyTorch.
+\item \textbf{Result.} \textbf{8.72\,m} on the hidden set, \textbf{6th of 29} (alias ``Ben Franklin's Compass''). This is 86\% below the 63.41\,m course baseline, at 0.19\,s/image on the backend CPU.
+\item \textbf{Findings.} The choice of \emph{descriptor} dominated: place-recognition features cut error 2--3$\times$ compared with ImageNet or generic DINOv2 features, and no post-processing we tried helped by more than 0.5\,m. Adding 396 gallery photos clearly helped internally (17.2 to 14.9\,m on the same queries) but scored worse on the leaderboard (9.84 vs.\ 8.72\,m). We show this gap is within the noise of a 120-photo test set.
+\end{itemize}
+
+\section{Core Components}
+
+\subsection{Data collection and dataset}
+
+\textbf{Protocol.} Collectors enabled Camera location access on their iPhones. At each capture point they stood on a walkway, held the phone upright with no zoom, and took about 8 photos while turning in place, then moved 8--15\,m along the walkway. Each session started by checking that the first photo carried GPS EXIF. Originals were transferred without recompression, since messaging apps strip EXIF. We collected 1,782 photos at 76 capture points on Dec.~4, then 396 more on Dec.~6 to fill coverage gaps (\cref{fig:map}).
+
+\textbf{Labels and cleaning.} Our pipeline (\texttt{image2gps/pipeline.py}) reads EXIF GPS (degrees/minutes/seconds converted to signed decimal degrees), timestamp, size, orientation and a SHA-256 hash for every photo. It rejects a photo if it is unreadable, has no GPS, falls outside the region's bounding box (lat 39.9497--39.9540, lon $-$75.1942 to $-$75.1888), or is a byte-identical duplicate. Rejections are logged rather than deleted; none occurred. Photos within 5\,m of a group centre, also linked by capture time, form one capture point. Images are read with EXIF orientation applied and resized to $224\times224$, as the grader's contract requires.
+
+\textbf{Splits.} We split \emph{by capture point}, 70/15/15 with the Group ID as seed, so the near-duplicate views of one spot never straddle train and test. The result is 1,616 / 234 / 338 photos at 79 / 17 / 17 locations, including the 10 course starter photos. \Cref{sec:eval} adds a second, harder protocol for model selection.
+
+\begin{figure}[t]
+\centering
+\begin{minipage}[c]{0.47\linewidth}
+  \centering\includegraphics[width=\linewidth]{figures/dataset_map.pdf}
+\end{minipage}\hfill
+\begin{minipage}[c]{0.51\linewidth}
+  \small
+  \begin{tabular}{@{}ll@{}}
+    \toprule
+    Photos & 2,178 team + 10 course starter \\
+    Capture points & 110 (median 16 photos, range 1--86) \\
+    Collected & Dec.~4 (1,782), Dec.~6 (396) \\
+    Labels & EXIF GPS; \texttt{file\_name, Latitude,} \\
+     & \texttt{Longitude, location\_id, split} \\
+    Rejected & 0 (no GPS / outside region / duplicate) \\
+    Splits & 1,616 / 234 / 338 photos (by location) \\
+    \bottomrule
+  \end{tabular}
+\end{minipage}
+\vspace{-2mm}
+\caption{Dataset. Photo locations coloured by split; hollow markers are the Dec.~6 additions, stars the course starter photos.}
+\label{fig:map}
+\end{figure}
+
+\subsection{Model design and iteration}
+
+We tried two families of model: \emph{direct regression} of coordinates, and \emph{retrieval}, which copies the location of the most similar labelled photos.
+
+\textbf{Stage 0: course baseline.} ImageNet ResNet-18 regressing normalised latitude/longitude with MSE. It scores 63.41\,m, close to always predicting the mean location.
+
+\textbf{Stage 1.} We also trained a ConvNeXt-T regression model with anchor locations and a retrieval blend (GeoNet), but did not use it as the final submission; the frozen-feature comparison in Stage~2 is what chose our architecture.
+
+\textbf{Stage 2: which descriptor?} We froze pretrained backbones and tuned only the kNN ($k$ and the softmax temperature; \cref{fig:models}). ImageNet ConvNeXt-T reaches 38.1\,m and DINOv2 CLS tokens 28.9--30.3\,m (26.5\,m with the mean patch token concatenated). MegaLoc reaches \textbf{13.0\,m}. It is DINOv2 ViT-B/14 fine-tuned for place recognition on large street-view and landmark collections, with a SALAD~\cite{salad} optimal-transport aggregator producing 8,448-d descriptors. Generic features describe \emph{what} is in a photo; place-recognition features are trained to match the \emph{same place} across viewpoint and lighting changes, which is exactly our task.
+
+\textbf{Stage 3: improving retrieval} (\cref{tab:ablation}). Raising the input from 224 to 322\,px (bicubic upsampling of the $224\times224$ input) helped: unseen-location error fell from 18.1 to 16.9\,m. Nothing else moved results by more than 0.5\,m: 392/448\,px inputs, flip test-time augmentation, multi-scale averaging, database-side augmentation, query expansion, geographic consensus over the top 20, and patch-token re-ranking. We therefore kept the simplest model.
+
+\textbf{Final model.} MegaLoc at 322\,px with cosine-similarity kNN: $k{=}5$ neighbours, weighted by a softmax over their similarities $s_i$ with temperature 0.03, i.e.\ $w_i \propto \exp((s_i - s_1)/0.03)$. The prediction is the weighted mean of the neighbours' coordinates. The gallery holds all 1,792 labelled photos from the Dec.~4 collection, including the starter photos. Gallery descriptors (fp16) and coordinates (fp64) are buffers of the same state dict, so the grader's single weight load restores the full predictor (488\,MB).
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{figures/model_comparison.pdf}
+\vspace{-7mm}
+\caption{Frozen-descriptor kNN on our two internal protocols (dataset v1, best $k$/temperature for each model).}
+\label{fig:models}
+\end{figure}
+
+\subsection{Evaluation protocol and results}\label{sec:eval}
+
+\textbf{Metric.} All numbers are mean Haversine distance in metres, as on the leaderboard; we also inspect the median and the share of errors over 30\,m.
+
+\textbf{Leakage-free internal protocols.} With a random photo split, a query's sibling views from the same spot remain in the gallery, giving $\approx$0.2\,m error. We therefore used two stricter protocols:
+\begin{itemize}
+\item \emph{Unseen location}: whole capture points held out (11 locations / 328 photos in dataset v1; 17 / 338 in v2).
+\item \emph{Unseen spot}: 5-fold group cross-validation over 196 ``spots'' (photos taken within 90\,s and 6\,m of each other).
+\end{itemize}
+Model choices used both protocols; when results were within noise we kept the simpler option.
+
+\textbf{Leaderboard.} We submitted only to confirm models that were clearly better locally (\cref{tab:lb}). Our final model is the 8.72\,m entry.
+
+\begin{table}[t]
+\centering\small
+\begin{tabular}{@{}llrr@{}}
+\toprule
+Date & Model (alias) & Hidden (m) & ms/img \\
+\midrule
+Oct 28 & Course baseline ResNet-18 & 63.41 & 10 \\
+Dec 6 & \textbf{MegaLoc kNN, 1,792-photo gallery} (``Ben Franklin's Compass'', \textbf{6th/29}) & \textbf{8.72} & 191 \\
+Dec 7 & MegaLoc kNN, 2,188-photo gallery (``Locust Walk Ledger'') & 9.84 & -- \\
+\bottomrule
+\end{tabular}
+\vspace{-1mm}
+\caption{Leaderboard submissions (120 hidden photos). For reference, 1st place is 3.43\,m and 2nd--5th place 7.27--8.34\,m.}
+\label{tab:lb}
+\end{table}
+
+\section{Exploratory Components}
+
+\subsection{Code: a dependency-free MegaLoc port with the gallery inside the checkpoint}
+
+\textbf{Motivation.} The grader allows only \texttt{numpy/pandas/torch/torchvision/sklearn/opencv}, runs offline on CPU, and loads a single \texttt{state\_dict}. The official MegaLoc release needs \texttt{torch.hub} downloads and optional xFormers kernels.
+
+\textbf{Approach.} We re-implemented the network in about 250 lines of plain PyTorch (\texttt{submission/model.py}). This covers the DINOv2 ViT-B/14 (patch embedding, LayerScale blocks, PyTorch's fused scaled-dot-product attention), bicubic position-embedding interpolation for other input sizes, and SALAD's log-domain Sinkhorn solver with a dust-bin row. Parameter names mirror the official checkpoint, so the weights load with \texttt{strict=True}. The gallery's descriptors and coordinates are registered buffers.
+
+\textbf{Challenges.}
+\begin{itemize}
+\item Apple MPS rejects non-contiguous ViT outputs in \texttt{conv2d} and does not support float64.
+\item The checkpoint keys must survive the grader's \texttt{module.}/\texttt{model.} prefix stripping.
+\item Size: we store weights and descriptors in fp16 but keep coordinates in fp64, because fp32 latitude has only about 0.5\,m resolution at campus scale.
+\end{itemize}
+
+\textbf{Validation and benchmarks.}
+\begin{itemize}
+\item Port vs.\ official model: maximum descriptor difference $4.1\times10^{-8}$. Rounding to fp16 leaves metrics unchanged (16.83 vs.\ 16.90\,m).
+\item 46 \texttt{pytest} contract tests pass: every CSV column alias, one output per row in order, no-argument instantiation, a checkpoint round-trip through the course evaluator, an import allow-list, and a CPU time budget.
+\item Inference is 168\,ms/image on a laptop CPU and 191\,ms on the backend: 23\,s for the hidden set, against a 7-minute limit.
+\end{itemize}
+
+\subsection{Comparison: course regression baseline vs.\ visual place recognition}
+
+\textbf{Regression} (as in PlaNet~\cite{planet} and the course ResNet-18 baseline) is compact and fast, but must memorise the campus from limited data and interpolates poorly between capture points. \textbf{Retrieval} (NetVLAD~\cite{netvlad}, SALAD, MegaLoc) needs a gallery at test time and is bounded by how densely the gallery covers the campus. In return it is precise wherever coverage is dense and improves with more data without retraining.
+
+\textbf{Results.} \Cref{fig:models} compares frozen backbones with the same kNN protocol on dataset v1. The baseline ResNet-18 regressor scores 63.41\,m on the hidden set; frozen ImageNet ConvNeXt-T kNN reaches 38.1\,m (spot CV) and 59.5\,m (unseen location), and generic DINOv2 features reach 26.5--30.3\,m. MegaLoc, trained for place recognition, reaches \textbf{13.0\,m / 16.9\,m} without any fine-tuning on our photos---a 3--5$\times$ gain over generic descriptors and an order of magnitude over the regression baseline. Its cost is size: 488\,MB and 0.19\,s/image versus roughly 10\,MB and 10\,ms for the course baseline.
+
+\begin{table}[t]
+\centering\footnotesize\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}lrr@{}}
+\toprule
+MegaLoc variant (v1) & Spot CV & Unseen loc. \\
+\midrule
+224\,px input & 13.7 & 18.1 \\
+\textbf{322\,px, $k{=}5$, $T{=}0.03$ (final)} & \textbf{13.3} & \textbf{16.9} \\
+392 / 448\,px & 13.1/13.0 & 17.6/17.0 \\
++ flip TTA & 13.2 & 17.7 \\
+multi-scale 224+322+448 & 13.0 & 16.7 \\
++ DB augmentation / query exp. & $\ge$13.0 & $\ge$16.7 \\
++ patch MNN re-ranking & 13.5 & 18.2 \\
+\bottomrule
+\end{tabular}
+\vspace{-1mm}
+\caption{Retrieval ablations on dataset v1 (mean error, m).}
+\label{tab:ablation}
+\end{table}
+
+\subsection{Analysis}
+
+\textbf{Q1: Where does the remaining error come from?} With the query's own capture point removed, the nearest remaining gallery photo averages 5.6--6.9\,m away; this is the floor for any retrieval method on our protocol. MegaLoc's top-1 match averages 12.9--19.4\,m, while an oracle choosing the closest of the top 5 (top 20) would reach 8.2--11.4\,m (6.8--9.3\,m). So most of the remaining error comes from \emph{ranking} visually similar candidates. Local-feature re-ranking nonetheless \emph{hurt} (18.2 vs.\ 16.9\,m), because repeated brick facades, trees and lamp posts produce many confident but wrong patch matches.
+
+\textbf{Q2: Does more data help, and why did it not show on the leaderboard?} We evaluated the \emph{same} 338 test queries with and without the 396 Dec.~6 photos in the gallery:
+\begin{itemize}
+\item Mean error fell from 17.16 to 14.87\,m. 29\% of queries improved by more than 0.5\,m and 18\% got worse. A paired bootstrap 95\% interval for a 120-photo mean change is $[-4.5,-0.6]$\,m.
+\item The leaderboard, however, gave 9.84\,m vs.\ 8.72\,m.
+\end{itemize}
+We see two reasons. (i) \emph{Noise}: the per-photo error SD is about 19\,m, so a 120-photo mean has a standard error of about 1.7\,m, and 1.1\,m is within about one standard error. (ii) \emph{Look-alike distractors}: the queries that get worse are ones where a new photo of a similar but distant walkway outranks the true neighbour. If hidden photos lie mostly in our Dec.~4 coverage, the extra photos add only distractors. We kept the 1,792-photo gallery because it is the version validated on the hidden set. The takeaway is that $\sim$1\,m leaderboard differences should not drive decisions on their own.
+
+\textbf{Q3: Why is the hidden error lower than ours?} Our unseen-location protocol is deliberately pessimistic (14.9--16.9\,m); queries whose capture point \emph{is} covered are found to within about 0.2\,m. The hidden 8.72\,m is consistent with a mix of covered and uncovered spots, so denser walkway coverage is the most direct path to further gains.
+
+\textbf{Q4: Robustness to distribution shift.} We perturbed the 338 test queries after the grader's $224\times224$ preprocessing; the gallery used only train+validation photos (\cref{fig:robust}). MegaLoc is nearly invariant to lighting: darkening, brightening and low contrast move the mean error only from 14.88\,m to 14.79--15.43\,m. Heavy blur and a $10^\circ$ tilt are somewhat worse (16.1--16.6\,m). The largest failures come from \emph{information loss}: JPEG quality 15 (18.8\,m), aggressive down-sampling to 56\,px (20.6\,m), a random 70\% crop (18.0\,m), and a 25\% grey occluder (17.2\,m). This matches how place-recognition descriptors are trained: they tolerate illumination and moderate viewpoint change, but not losing most of the scene.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{figures/robustness.pdf}
+\vspace{-7mm}
+\caption{Mean error under synthetic distribution shifts (v2 test split, 338 photos; MegaLoc kNN, 1,792-photo gallery).}
+\label{fig:robust}
+\end{figure}
+
+\section{Team Contributions}
+\begin{itemize}
+\item \textbf{Edwin Mui:} data collection; Hugging Face dataset; data pipeline.
+\item \textbf{Christopher Yuen:} data collection (photos); Hugging Face setup; data pipeline; GeoNet.
+\item \textbf{Nathan Chang:} MegaLoc retrieval model; metrics and evaluation; report writing.
+\end{itemize}
+
+\section*{Acknowledgments (outside page limit)}
+We use the public MegaLoc~\cite{megaloc} and DINOv2~\cite{dinov2} weights unmodified.
+We used Cursor's coding assistant for implementation that is awkward to write by hand: the plain-PyTorch MegaLoc port, the experiment and contract-test harnesses, and a first draft of this report from results we had already measured.
+The decisions were ours.
+We chose the collection protocol and the data, whether to use public pretrained weights, retrieval instead of a trained regressor, which checkpoint to submit, and how to read the leaderboard against our hold-out tests.
+
+\begin{thebibliography}{9}\small
+\bibitem{megaloc} G.~Berton and C.~Masone. MegaLoc: One retrieval to place them all. \emph{arXiv:2502.17237}, 2025.
+\bibitem{dinov2} M.~Oquab et al. DINOv2: Learning robust visual features without supervision. \emph{TMLR}, 2024.
+\bibitem{salad} S.~Izquierdo and J.~Civera. Optimal transport aggregation for visual place recognition. \emph{CVPR}, 2024.
+\bibitem{netvlad} R.~Arandjelovi\'c et al. NetVLAD: CNN architecture for weakly supervised place recognition. \emph{CVPR}, 2016.
+\bibitem{planet} T.~Weyand, I.~Kostrikov, J.~Philbin. PlaNet: Photo geolocation with convolutional neural networks. \emph{ECCV}, 2016.
+\end{thebibliography}
+
+\end{document}
