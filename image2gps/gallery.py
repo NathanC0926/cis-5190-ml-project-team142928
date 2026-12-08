@@ -1,4 +1,4 @@
-"""Attach a retrieval gallery to a trained checkpoint (see the retrieval blend in submission/model.py)."""
+"""Attach a retrieval gallery to a trained checkpoint (see the retrieval blend in image2gps/geonet.py)."""
 from __future__ import annotations
 
 import argparse
@@ -10,7 +10,8 @@ import torch.nn.functional as F
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "submission"))
-import model as M  # noqa: E402
+sys.path.insert(0, str(ROOT / "image2gps"))
+import geonet as M  # noqa: E402
 import preprocess as P  # noqa: E402
 
 
@@ -23,9 +24,8 @@ def main(argv=None) -> None:
     p.add_argument("--backbone", default=M.BACKBONE)
     a = p.parse_args(argv)
 
-    from image2gps.explore import load_geonet
-
-    net = load_geonet(ROOT / a.weights, a.backbone)
+    net = M.GeoNet(backbone=a.backbone, pretrained=False)
+    net.load_state_dict(torch.load(ROOT / a.weights, map_location="cpu"))
     net.eval()
 
     feats, xy = [], []
@@ -37,7 +37,7 @@ def main(argv=None) -> None:
         print(f"[gallery] {csv}: {len(x)} images")
     feats, xy = torch.cat(feats), torch.cat(xy)
     if len(feats) > M.GALLERY_SIZE:
-        raise SystemExit(f"{len(feats)} gallery images > GALLERY_SIZE={M.GALLERY_SIZE}; raise it in model.py")
+        raise SystemExit(f"{len(feats)} gallery images > GALLERY_SIZE={M.GALLERY_SIZE}; raise it in geonet.py")
     net.gallery_feats.zero_()
     net.gallery_xy.zero_()
     net.gallery_feats[: len(feats)] = feats
