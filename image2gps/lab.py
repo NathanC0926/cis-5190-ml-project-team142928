@@ -65,6 +65,7 @@ def build_cache() -> None:
     starter = pd.read_csv(ROOT / "starter" / "train" / "metadata.csv").rename(
         columns={"file_name": "image_path", "Latitude": "latitude", "Longitude": "longitude"})
     starter["image_path"] = "starter/train/" + starter["image_path"]
+    starter = starter[starter["image_path"].map(lambda q: (ROOT / q).is_file())]
     starter["split"], starter["source"], starter["location_id"] = "train", "starter", "starter"
     starter["timestamp"] = pd.NaT
     meta = pd.concat([meta, starter], ignore_index=True)

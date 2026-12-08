@@ -51,7 +51,7 @@
 \section{Introduction}
 
 We predict where on Penn's campus (33rd--34th St $\times$ Walnut--Spruce St) a phone photo was taken.
-The metric is the mean Haversine distance on a hidden set of 120 photos.
+The metric is the mean Haversine distance on a hidden set of 120 photos, with inference on CPU in under 7 minutes. For reference, always predicting the training-set mean location scores 83.8\,m on our validation split and 100.1\,m on our test split.
 
 \textbf{Highlights.}
 \begin{itemize}
@@ -65,11 +65,11 @@ The metric is the mean Haversine distance on a hidden set of 120 photos.
 
 \subsection{Data collection and dataset}
 
-\textbf{Protocol.} Collectors enabled Camera location access on their iPhones. At each capture point they stood on a walkway, held the phone upright with no zoom, and took about 8 photos while turning in place, then moved 8--15\,m along the walkway. Each session started by checking that the first photo carried GPS EXIF. Originals were transferred without recompression, since messaging apps strip EXIF. We collected 1,782 photos at 76 capture points on Dec.~4, then 396 more on Dec.~6 to fill coverage gaps (\cref{fig:map}).
+\textbf{Protocol.} Collectors enabled Camera location access on their iPhones and set the camera to save JPEG (``Most Compatible''). We first walked the perimeter of the test region, then worked inward along every walkway. At each capture point they stood on a walkway, held the phone upright with no zoom, and took about 8 photos while turning in place, then moved 8--15\,m along the walkway (closer where nearby landmarks needed more coverage). Each session started by checking that the first photo carried GPS EXIF. Originals were transferred by cable or iCloud without recompression, since messaging apps strip EXIF. We collected 1,782 photos at 76 capture points on Dec.~4, 2026 (12:30--4:00\,pm), then 396 more on Dec.~6 (2:45--3:15\,pm) to fill coverage gaps (\cref{fig:map}). The 10 course starter photos (taken Sept.~23, 2024) add a small sample of a different season and photographer.
 
-\textbf{Labels and cleaning.} Our pipeline (\texttt{image2gps/pipeline.py}) reads EXIF GPS (degrees/minutes/seconds converted to signed decimal degrees), timestamp, size, orientation and a SHA-256 hash for every photo. It rejects a photo if it is unreadable, has no GPS, falls outside the region's bounding box (lat 39.9497--39.9540, lon $-$75.1942 to $-$75.1888), or is a byte-identical duplicate. Rejections are logged rather than deleted; none occurred. Photos within 5\,m of a group centre, also linked by capture time, form one capture point. Images are read with EXIF orientation applied and resized to $224\times224$, as the grader's contract requires.
+\textbf{Labels and cleaning.} Our pipeline (\texttt{image2gps/pipeline.py}) reads EXIF GPS (degrees/minutes/seconds converted to signed decimal degrees), timestamp, size, orientation and a SHA-256 hash for every photo. It rejects a photo if it is unreadable, has no GPS, falls outside the region's bounding box (lat 39.9497--39.9540, lon $-$75.1942 to $-$75.1888), or is a byte-identical duplicate. Rejections are logged rather than deleted; none occurred. A photo joins a capture point if it is within 5\,m of the group's centre, or was taken within 120\,s and 15\,m of the previous photo, which keeps each walk segment together. Within one stop the recorded GPS position moves only about 1\,m between photos, so label noise is small. Images are read with EXIF orientation applied, decoded at reduced size for speed, and resized to $224\times224$, as the grader's contract requires. \texttt{prepare\_data} returns exactly one input per CSV row, substituting a grey image if a file cannot be read.
 
-\textbf{Splits.} We split \emph{by capture point}, 70/15/15 with the Group ID as seed, so the near-duplicate views of one spot never straddle train and test. The result is 1,616 / 234 / 338 photos at 79 / 17 / 17 locations, including the 10 course starter photos. \Cref{sec:eval} adds a second, harder protocol for model selection.
+\textbf{Splits.} We split \emph{by capture point}, 70/15/15 with the Group ID as seed, so the near-duplicate views of one spot never straddle train and test; the pipeline checks automatically that no location or file appears in two splits. The result is 1,616 / 234 / 338 photos at 79 / 17 / 17 locations, including the 10 course starter photos. \Cref{sec:eval} adds a second, harder protocol for model selection.
 
 \begin{figure}[t]
 \centering
@@ -101,9 +101,16 @@ We tried two families of model: \emph{direct regression} of coordinates, and \em
 
 \textbf{Stage 0: course baseline.} ImageNet ResNet-18 regressing normalised latitude/longitude with MSE. It scores 63.41\,m, close to always predicting the mean location.
 
-\textbf{Stage 1.} We also trained a ConvNeXt-T regression model with anchor locations and a retrieval blend (GeoNet), but did not use it as the final submission; the frozen-feature comparison in Stage~2 is what chose our architecture.
+\textbf{Stage 1: fine-tuned ConvNeXt-T regressor (GeoNet, about 35\,m).} We did not use it as the final submission; the frozen-feature comparison in Stage~2 is what chose our architecture.
+\begin{itemize}
+\item \emph{Metric output frame.} We predict (east, north) in metres around a fixed campus origin (39.9519, $-$75.1915), scaled so 1 unit = 100\,m, and convert back to degrees at the end, so both axes mean the same thing.
+\item \emph{Anchors + correction.} Photos come from walkways, so locations are clustered. k-means on the training positions gives anchor locations; one head predicts a softmax over anchors, whose probability-weighted average is the base prediction, and a second, zero-initialised head adds a small offset. This keeps predictions on or near walkways.
+\item \emph{Loss = the metric.} Mean Euclidean distance between predicted and true positions, plus $0.3\times$ cross-entropy on the nearest anchor (label smoothing 0.1). The ImageNet-pretrained backbone is fully fine-tuned.
+\item \emph{Augmentation.} Colour jitter, grayscale and blur (lighting, weather, camera); random resized crops, small rotations and perspective changes (framing, tilt); random erasing (pedestrians, cars). No horizontal flips: a mirrored street is a different place.
+\item \emph{Retrieval blend.} We stored the fine-tuned features of every training photo in the checkpoint and blended in a 20-neighbour kNN estimate. Tuning on validation kept shifting weight toward retrieval (from 0.5 to 0.8, i.e.\ $0.2\times$regression $+\,0.8\times$retrieval), which led us to a dedicated retrieval model.
+\end{itemize}
 
-\textbf{Stage 2: which descriptor?} We froze pretrained backbones and tuned only the kNN ($k$ and the softmax temperature; \cref{fig:models}). ImageNet ConvNeXt-T reaches 38.1\,m and DINOv2 CLS tokens 28.9--30.3\,m (26.5\,m with the mean patch token concatenated). MegaLoc reaches \textbf{13.0\,m}. It is DINOv2 ViT-B/14 fine-tuned for place recognition on large street-view and landmark collections, with a SALAD~\cite{salad} optimal-transport aggregator producing 8,448-d descriptors. Generic features describe \emph{what} is in a photo; place-recognition features are trained to match the \emph{same place} across viewpoint and lighting changes, which is exactly our task.
+\textbf{Stage 2: which descriptor?} We froze pretrained backbones and tuned only the kNN ($k$ and the softmax temperature; \cref{fig:models}). ImageNet ConvNeXt-T reaches 38.1\,m and DINOv2 CLS tokens 28.9--30.3\,m (26.5\,m with the mean patch token concatenated). MegaLoc (MIT license) reaches \textbf{13.0\,m}. It is DINOv2 ViT-B/14 fine-tuned for place recognition on large street-view and landmark collections, with a SALAD~\cite{salad} optimal-transport aggregator (64 clusters) producing 8,448-d, L2-normalised descriptors. Generic features describe \emph{what} is in a photo; place-recognition features are trained to match the \emph{same place} across viewpoint and lighting changes, which is exactly our task.
 
 \textbf{Stage 3: improving retrieval} (\cref{tab:ablation}). Raising the input from 224 to 322\,px (bicubic upsampling of the $224\times224$ input) helped: unseen-location error fell from 18.1 to 16.9\,m. Nothing else moved results by more than 0.5\,m: 392/448\,px inputs, flip test-time augmentation, multi-scale averaging, database-side augmentation, query expansion, geographic consensus over the top 20, and patch-token re-ranking. We therefore kept the simplest model.
 
@@ -219,8 +226,8 @@ We see two reasons. (i) \emph{Noise}: the per-photo error SD is about 19\,m, so 
 
 \section{Team Contributions}
 \begin{itemize}
-\item \textbf{Edwin Mui:} data collection; Hugging Face dataset; data pipeline.
-\item \textbf{Christopher Yuen:} data collection (photos); Hugging Face setup; data pipeline; GeoNet.
+\item \textbf{Edwin Mui:} data collection; Hugging Face dataset; data pipeline; initial model.
+\item \textbf{Christopher Yuen:} data collection (photos); Hugging Face setup; data pipeline; GeoNet; final report.
 \item \textbf{Nathan Chang:} MegaLoc retrieval model; metrics and evaluation; report writing.
 \end{itemize}
 
