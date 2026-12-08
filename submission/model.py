@@ -15,21 +15,6 @@ import torch
 import torch.nn.functional as F
 from PIL import Image, ImageOps
 from torch import nn
-from torchvision import models
-
-BACKBONE = "convnext_tiny"
-NUM_CLUSTERS = 64
-GALLERY_SIZE = 2400
-KNN_K = 20
-KNN_TEMP = 0.03
-BLEND_ALPHA = 0.2
-
-ORIGIN_LAT = 39.9519
-ORIGIN_LON = -75.1915
-COORD_SCALE_M = 100.0
-EARTH_RADIUS_M = 6_371_000.0
-M_PER_DEG_LAT = EARTH_RADIUS_M * math.pi / 180.0
-M_PER_DEG_LON = M_PER_DEG_LAT * math.cos(math.radians(ORIGIN_LAT))
 
 IMAGE_SIZE = (224, 224)
 INPUT_SIZE = 322
@@ -80,42 +65,146 @@ def _matching_probs(scores: torch.Tensor, dustbin: torch.Tensor, num_iters: int 
 class _PatchEmbed(nn.Module):
     def __init__(self, dim: int, patch: int) -> None:
         super().__init__()
-        self.backbone, dim = build_backbone(backbone, pretrained)
-        self.dropout = nn.Dropout(dropout)
-        self.cls_head = nn.Linear(dim, num_clusters)
-        self.reg_head = nn.Linear(dim, 2)
-        nn.init.zeros_(self.reg_head.weight)
-        nn.init.zeros_(self.reg_head.bias)
-        self.register_buffer("centers", torch.zeros(num_clusters, 2))
-        self.register_buffer("gallery_feats", torch.zeros(GALLERY_SIZE, dim))
-        self.register_buffer("gallery_xy", torch.zeros(GALLERY_SIZE, 2))
+        self.proj = nn.Conv2d(3, dim, kernel_size=patch, stride=patch)
 
-    def load_state_dict(self, state_dict, strict: bool = True, assign: bool = False):
-        state = dict(state_dict)
-        for key in ("gallery_feats", "gallery_xy"):
-            own = getattr(self, key)
-            value = state.get(key, own)
-            if value.shape[0] < own.shape[0]:
-                value = torch.cat([value, value.new_zeros(own.shape[0] - value.shape[0], *value.shape[1:])])
-            state[key] = value
-        return super().load_state_dict(state, strict=strict, assign=assign)
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self.proj(x).flatten(2).transpose(1, 2)
 
-    def knn_xy(self, feats: torch.Tensor) -> torch.Tensor | None:
-        valid = self.gallery_feats.abs().sum(dim=1) > 0
-        if not bool(valid.any()):
-            return None
-        gal, gal_xy = self.gallery_feats[valid].float(), self.gallery_xy[valid].float()
-        sim = F.normalize(feats.float(), dim=1) @ gal.T
-        top, idx = sim.topk(min(KNN_K, gal.shape[0]), dim=1)
-        w = ((top - top[:, :1]) / KNN_TEMP).softmax(dim=1)
-        return (w.unsqueeze(-1) * gal_xy[idx]).sum(dim=1)
 
-    def forward_parts(self, images: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
-        feats = self.dropout(self.backbone(images))
-        logits = self.cls_head(feats)
-        probs = logits.float().softmax(dim=1)
-        xy = probs @ self.centers.float() + self.reg_head(feats).float()
-        return xy, logits
+class _LayerScale(nn.Module):
+    def __init__(self, dim: int) -> None:
+        super().__init__()
+        self.gamma = nn.Parameter(1e-5 * torch.ones(dim))
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return x * self.gamma
+
+
+class _Attention(nn.Module):
+    def __init__(self, dim: int, heads: int) -> None:
+        super().__init__()
+        self.heads = heads
+        self.qkv = nn.Linear(dim, dim * 3)
+        self.proj = nn.Linear(dim, dim)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        b, n, c = x.shape
+        q, k, v = self.qkv(x).reshape(b, n, 3, self.heads, c // self.heads).permute(2, 0, 3, 1, 4)
+        x = F.scaled_dot_product_attention(q, k, v)
+        return self.proj(x.transpose(1, 2).reshape(b, n, c))
+
+
+class _Mlp(nn.Module):
+    def __init__(self, dim: int, hidden: int) -> None:
+        super().__init__()
+        self.fc1 = nn.Linear(dim, hidden)
+        self.fc2 = nn.Linear(hidden, dim)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self.fc2(F.gelu(self.fc1(x)))
+
+
+class _Block(nn.Module):
+    def __init__(self, dim: int, heads: int) -> None:
+        super().__init__()
+        self.norm1 = nn.LayerNorm(dim, eps=1e-6)
+        self.attn = _Attention(dim, heads)
+        self.ls1 = _LayerScale(dim)
+        self.norm2 = nn.LayerNorm(dim, eps=1e-6)
+        self.mlp = _Mlp(dim, dim * 4)
+        self.ls2 = _LayerScale(dim)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        x = x + self.ls1(self.attn(self.norm1(x)))
+        return x + self.ls2(self.mlp(self.norm2(x)))
+
+
+class DINOv2(nn.Module):
+    def __init__(self, dim: int = 768, depth: int = 12, heads: int = 12, patch: int = 14,
+                 pos_grid: int = 37) -> None:
+        super().__init__()
+        self.patch, self.dim = patch, dim
+        self.patch_embed = _PatchEmbed(dim, patch)
+        self.cls_token = nn.Parameter(torch.zeros(1, 1, dim))
+        self.pos_embed = nn.Parameter(torch.zeros(1, pos_grid * pos_grid + 1, dim))
+        self.blocks = nn.ModuleList([_Block(dim, heads) for _ in range(depth)])
+        self.norm = nn.LayerNorm(dim, eps=1e-6)
+
+    def _pos_embed(self, h0: int, w0: int) -> torch.Tensor:
+        n = self.pos_embed.shape[1] - 1
+        grid = int(math.sqrt(n))
+        if h0 == w0 == grid:
+            return self.pos_embed
+        pos = self.pos_embed.float()
+        patch_pos = F.interpolate(pos[:, 1:].reshape(1, grid, grid, self.dim).permute(0, 3, 1, 2),
+                                  scale_factor=((w0 + 0.1) / grid, (h0 + 0.1) / grid), mode="bicubic",
+                                  antialias=False)
+        patch_pos = patch_pos.permute(0, 2, 3, 1).reshape(1, -1, self.dim)
+        return torch.cat([pos[:, :1], patch_pos], dim=1).to(self.pos_embed.dtype)
+
+    def forward(self, x: torch.Tensor):
+        b, _, h, w = x.shape
+        h0, w0 = h // self.patch, w // self.patch
+        x = torch.cat([self.cls_token.expand(b, -1, -1), self.patch_embed(x)], dim=1)
+        x = x + self._pos_embed(h0, w0)
+        for block in self.blocks:
+            x = block(x)
+        x = self.norm(x)
+        patches = x[:, 1:].reshape(b, h0, w0, self.dim).permute(0, 3, 1, 2).contiguous()
+        return patches, x[:, 0]
+
+
+class _SaladAggregator(nn.Module):
+    def __init__(self, channels: int = 768, clusters: int = 64, cluster_dim: int = 256, token_dim: int = 256,
+                 mlp_dim: int = 512) -> None:
+        super().__init__()
+        self.token_features = nn.Sequential(nn.Linear(channels, mlp_dim), nn.ReLU(), nn.Linear(mlp_dim, token_dim))
+        self.cluster_features = nn.Sequential(nn.Conv2d(channels, mlp_dim, 1), nn.Dropout(0.3), nn.ReLU(),
+                                              nn.Conv2d(mlp_dim, cluster_dim, 1))
+        self.score = nn.Sequential(nn.Conv2d(channels, mlp_dim, 1), nn.Dropout(0.3), nn.ReLU(),
+                                   nn.Conv2d(mlp_dim, clusters, 1))
+        self.dust_bin = nn.Parameter(torch.tensor(1.0))
+
+    def forward(self, patches: torch.Tensor, token: torch.Tensor) -> torch.Tensor:
+        f = self.cluster_features(patches).flatten(2)
+        p = _matching_probs(self.score(patches).flatten(2), self.dust_bin).exp()[:, :-1, :]
+        t = self.token_features(token)
+        agg = F.normalize(torch.einsum("bdn,bkn->bdk", f, p), dim=1).flatten(1)
+        return F.normalize(torch.cat([F.normalize(t, dim=-1), agg], dim=-1), dim=-1)
+
+
+class _Aggregator(nn.Module):
+    def __init__(self) -> None:
+        super().__init__()
+        self.agg = _SaladAggregator()
+        self.linear = nn.Linear(64 * 256 + 256, DESC_DIM)
+
+    def forward(self, patches: torch.Tensor, token: torch.Tensor) -> torch.Tensor:
+        return self.linear(self.agg(patches, token))
+
+
+class RetrievalNet(nn.Module):
+    def __init__(self) -> None:
+        super().__init__()
+        self.backbone = DINOv2()
+        self.aggregator = _Aggregator()
+        self.register_buffer("gallery_desc", torch.zeros(GALLERY_SIZE, DESC_DIM, dtype=torch.float16))
+        self.register_buffer("gallery_latlon", torch.zeros(GALLERY_SIZE, 2, dtype=torch.float64))
+        self.register_buffer("gallery_count", torch.zeros((), dtype=torch.long))
+
+    def describe(self, images: torch.Tensor) -> torch.Tensor:
+        if images.shape[-1] != INPUT_SIZE or images.shape[-2] != INPUT_SIZE:
+            images = F.interpolate(images, size=(INPUT_SIZE, INPUT_SIZE), mode="bicubic", align_corners=False)
+        return F.normalize(self.aggregator(*self.backbone(images)).float(), dim=-1)
+
+    def locate(self, desc: torch.Tensor) -> torch.Tensor:
+        n = int(self.gallery_count)
+        if n == 0:
+            return self.gallery_latlon[:1].expand(len(desc), 2).clone()
+        sim = desc.float() @ self.gallery_desc[:n].float().T
+        top, idx = sim.topk(min(KNN_K, n), dim=1)
+        w = ((top - top[:, :1]) / KNN_TEMP).softmax(dim=1).double()
+        return (w.unsqueeze(-1) * self.gallery_latlon[:n][idx]).sum(dim=1)
 
     def forward(self, images: torch.Tensor) -> torch.Tensor:
         return self.locate(self.describe(images))

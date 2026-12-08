@@ -24,9 +24,8 @@ def main(argv=None) -> None:
     p.add_argument("--backbone", default=M.BACKBONE)
     a = p.parse_args(argv)
 
-    from image2gps.explore import load_geonet
-
-    net = load_geonet(ROOT / a.weights, a.backbone)
+    net = M.GeoNet(backbone=a.backbone, pretrained=False)
+    net.load_state_dict(torch.load(ROOT / a.weights, map_location="cpu"))
     net.eval()
 
     feats, xy = [], []
